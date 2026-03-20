@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>XREZZKY STORE - Marketplace Modern</title>
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <script type="module">
+        // Firebase Config
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+        import { getDatabase, ref, push, set, get, update, query, orderByChild, equalTo, remove } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+        import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
+        
+        const firebaseConfig = {
+            apiKey: "AIzaSyA75bdcfawOi957by8y_4-l4sJCCo6pF88",
+            authDomain: "xrezzkystore-marketplace-83bc0.firebaseapp.com",
+            databaseURL: "https://xrezzkystore-marketplace-83bc0-default-rtdb.asia-southeast1.firebasedatabase.app",
+            projectId: "xrezzkystore-marketplace-83bc0",
+            storageBucket: "xrezzkystore-marketplace-83bc0.firebasestorage.app",
+            messagingSenderId: "604900856944",
+            appId: "1:604900856944:web:c48c973da45214c68a10b5"
+        };
+        
+        const app = initializeApp(firebaseConfig);
+        const db = getDatabase(app);
+        const auth = getAuth(app);
+        
+        window.db = db;
+        window.auth = auth;
+        
+        // State management
+        let currentUser = null;
+        let currentUserData = null;
+        
+        // Helper Functions
+        function formatRupiah(angka) {
+            return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR' }).format(angka);
+        }
+        
+        function sendToWA(text, phone = '6288293064112') {
+            window.open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, '_blank');
+        }
+        
+        function showToast(message, icon = 'success') {
+            Swal.fire({
+                title: icon === 'success' ? 'Berhasil!' : 'Oops!',
+                text: message,
+                icon: icon,
+                toast: true,
+                timer: 3000,
+                showConfirmButton: false,
+                position: 'top-end'
+            });
+        }
+        
+        // Check waktu perubahan
+        function canChangeUsername(userData) {
+            const now = Date.now();
+            const lastChange = userData.lastUsernameChange || 0;
+            const requiredDays = userData.role === 'seller' ? 7 : 1;
+            const requiredMs = requiredDays * 24 * 60 * 60 * 1000;
+            
+            if (now - lastChange < requiredMs) {
+                const remaining = Math.ceil((requiredMs - (now - lastChange)) / (1000 * 60 * 60));
+                return { allowed: false, message: `Harus menunggu ${remaining} jam lagi untuk ubah username!` };
+            }
+            return { allowed: true, message: '' };
+        }
+        
+        function canChangePassword(userData) {
+            const now = Date.now();
+            const lastChange = userData.lastPasswordChange || 0;
+            const requiredMs = 24 * 60 * 60 * 1000;
+            
+            if (now - lastChange < requiredMs) {
+                const remaining = Math.ceil((requiredMs - (now - lastChange)) / (1000 * 60 * 60));
+                return { allowed: false, message: `Harus menunggu ${remaining} jam lagi untuk ubah password!` };
+            }
+            return { allowed: true, message: '' };
+        }
+        
+        // Render produk
+        async function renderProducts(filterText = '', filterStore = '') {
+            const productsRef = ref(db, 'products');
+            const snapshot = await get(productsRef);
+            let products = [];
+            
+            snapshot.forEach((child) => {
+                products.push({ id: child.key, ...child.val() });
+            });
+            
+            let filtered = products;
+            if (filterText) {
+                filtered = filtered.filter(p => p.name.toLowerCase().includes(filterText.toLowerCase()));
+            }
+            if (filterStore) {
+                filtered = filtered.filter(p => p.storeName.toLowerCase().includes(filterStore.toLowerCase()));
+            }
+            
+            const grid = document.getElementById('productGrid');
+            if (!grid) return;
+            
+            if (filtered.length === 0) {
+                grid.innerHTML = '<div class="col-span-full text-center py-10 text-gray-500">Tidak ada produk ditemukan</div>';
+                return;
+            }
+            
+            grid.innerHTML = filtered.map(product => `
+                <div class="bg-white rounded-xl shadow-md overflow-hidden hover:shadow-xl transition cursor-pointer" onclick="showProductDetail('${product.id}')">
+                    <img src="${product.imageUrl}" alt="${product.name}" class="w-full h-48 object-cover" onerror="this.src='https://via.placeholder.com/300x200?text=No+Image'">
+                    <div class="p-4">
+                        <h3 class="font-bold text-lg truncate">${product.name}</h3>
+                        <p class="text-red-600 font-bold mt-1">${formatRupiah(product.price)}</p>
+                        <p class="text-sm text-gray-500 mt-1">🏪 ${product.storeName}</p>
+                    </div>
+                </div>
+            `).join('');
+        }
+        
+        // Show product detail modal
+        window.showProductDetail = async function(productId) {
+            const productRef = ref(db, `products/${productId}`);
+            const snapshot = await get(productRef);
+            const product = snapshot.val();
+            
+            if (!product) return;
+            
+            const reviewsHtml = (product.reviews || []).map(r => `
+                <div class="border-b py-2">
+                    <div class="flex justify-between">
+                        <span class="font-semibold">${r.username}</span>
+                        <span class="text-yellow-500">${'★'.repeat(r.rating)}${'☆'.repeat(5-r.rating)}</span>
+                    </div>
+                    <p class="text-gray-600 text-sm">${r.comment}</p>
+                    <p class="text-xs text-gray-400">${new Date(r.date).toLocaleDateString('id-ID')}</p>
+                </div>
+            `).join('');
+            
+            Swal.fire({
+                title: product.name,
+                html: `
+                    <img src="${product.imageUrl}" class="w-full h-48 object-cover rounded-lg mb-4" onerror="this.src='https://via.placeholder.com/300x200'">
+                    <p class="text-left"><strong>Harga:</strong> ${formatRupiah(product.price)}</p>
+                    <p class="text-left"><strong>Kategori:</strong> ${product.category}</p>
+                    <p class="text-left"><strong>Toko:</strong> ${product.storeName}</p>
+                    <p class="text-left mt-2">${product.description || 'Tidak ada deskripsi'}</p>
+                    <hr class="my-3">
+                    <h4 class="font-bold text-left mb-2">📝 Ulasan</h4>
+                    <div class="max-h-48 overflow-y-auto">${reviewsHtml || '<p class="text-gray-500">Belum ada ulasan</p>'}</div>
+                `,
+                showCancelButton: true,
+                confirmButtonText: '🛒 Beli Sekarang',
+                cancelButtonText: 'Tutup',
+                width: '600px',
+                preConfirm: () => {
+                    if (!currentUser) {
+                        showToast('Harap login terlebih dahulu!', 'error');
+                        openLoginModal();
+                        return false;
+                    }
+                    openBuyModal(product);
+                    return false;
+                }
+            });
+        };
+        
+        // Open buy modal
+        async function openBuyModal(product) {
+            const { value: quantity } = await Swal.fire({
+                title: `Beli ${product.name}`,
+                text: `Harga: ${formatRupiah(product.price)}`,
+                input: 'number',
+                inputLabel: 'Jumlah',
+                inputValue: 1,
+                inputAttributes: { min: 1, step: 1 },
+                showCancelButton: true,
+                confirmButtonText: 'Beli Sekarang'
+            });
+            
+            if (quantity && quantity > 0) {
+                const totalPrice = product.price * quantity;
+                const confirm = await Swal.fire({
+                    title: 'Konfirmasi Pembelian',
+                    html: `Anda akan membeli <strong>${product.name}</strong><br>Jumlah: ${quantity}<br>Total: ${formatRupiah(totalPrice)}`,
+                    icon: 'question',
+                    showCancelButton: true,
+                    confirmButtonText: 'Ya, Beli!'
+                });
+                
+                if (confirm.isConfirmed) {
+                    const transactionRef = push(ref(db, 'transactions'));
+                    const transaction = {
+                        id: transactionRef.key,
+                        buyerId: currentUser.uid,
+                        buyerName: currentUserData.username,
+                        buyerEmail: currentUser.email,
+                        sellerId: product.sellerId,
+                        sellerStoreName: product.storeName,
+                        productId: product.id,
+                        productName: product.name,
+                        quantity: quantity,
+                        pricePerItem: product.price,
+                        totalPrice: totalPrice,
+                        status: 'menunggu konfirmasi',
+                        orderDate: new Date().toISOString(),
+                        rejectionReason: null
+                    };
+                    
+                    await set(transactionRef, transaction);
+                    showToast('Pesanan berhasil dibuat! Menunggu konfirmasi seller.');
+                    renderUserProfile();
+                }
+            }
+        }
+        
+        // Auth & UI Updates
+        onAuthStateChanged(auth, async (user) => {
+            if (user) {
+                currentUser = user;
+                const userRef = ref(db, `users/${user.uid}`);
+                const snapshot = await get(userRef);
+                currentUserData = snapshot.val();
+                
+                document.getElementById('authButtons').innerHTML = `
+                    <div class="flex items-center gap-3">
+                        <span class="text-sm">👤 ${currentUserData?.username || user.email}</span>
+                        <button onclick="logout()" class="bg-red-500 text-white px-4 py-2 rounded-lg hover:bg-red-600">Logout</button>
+                    </div>
+                `;
+                document.getElementById('profileBtn').classList.remove('hidden');
+                if (currentUserData?.role === 'seller') {
+                    document.getElementById('sellerDashboardBtn').classList.remove('hidden');
+                }
+                renderUserProfile();
+            } else {
+                currentUser = null;
+                currentUserData = null;
+                document.getElementById('authButtons').innerHTML = `
+                    <button onclick="openLoginModal()" class="bg-blue-500 text-white px-4 py-2 rounded-lg hover:bg-blue-600">Login</button>
+                    <button onclick="openRegisterModal()" class="bg-green-500 text-white px-4 py-2 rounded-lg hover:bg-green-600">Register</button>
+                `;
+                document.getElementById('profileBtn').classList.add('hidden');
+                document.getElementById('sellerDashboardBtn').classList.add('hidden');
+                document.getElementById('profileContent').innerHTML = '<div class="text-center py-10">Silakan login untuk melihat profil</div>';
+            }
+            renderProducts();
+        });
+        
+        // Login modal
+        window.openLoginModal = () => {
+            Swal.fire({
+                title: 'Login ke XREZZKY STORE',
+                html: `
+                    <input id="loginEmail" class="swal2-input" placeholder="Email" type="email">
+                    <input id="loginPassword" class="swal2-input" placeholder="Password" type="password">
+                `,
+                confirmButtonText: 'Login',
+                showCancelButton: true,
+                preConfirm: async () => {
+                    const email = document.getElementById('loginEmail').value;
+                    const password = document.getElementById('loginPassword').value;
+                    try {
+                        await signInWithEmailAndPassword(auth, email, password);
+                        showToast('Login berhasil!');
+                    } catch (error) {
+                        Swal.showValidationMessage(error.message);
+                    }
+                }
+            });
+        };
+        
+        // Register modal
+        window.openRegisterModal = () => {
+            Swal.fire({
+                title: 'Daftar XREZZKY STORE',
+                html: `
+                    <input id="regUsername" class="swal2-input" placeholder="Username">
+                    <input id="regEmail" class="swal2-input" placeholder="Email" type="email">
+                    <input id="regPassword" class="swal2-input" placeholder="Password" type="password">
+                `,
+                confirmButtonText: 'Daftar',
+                showCancelButton: true,
+                preConfirm: async () => {
+                    const username = document.getElementById('regUsername').value;
+                    const email = document.getElementById('regEmail').value;
+                    const password = document.getElementById('regPassword').value;
+                    
+                    if (!username || !email || !password) {
+                        Swal.showValidationMessage('Semua field harus diisi!');
+                        return;
+                    }
+                    
+                    try {
+                        const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+                        const userData = {
+                            username: username,
+                            email: email,
+                            role: 'pembeli',
+                            lastUsernameChange: Date.now(),
+                            lastPasswordChange: Date.now(),
+                            createdAt: new Date().toISOString()
+                        };
+                        await set(ref(db, `users/${userCredential.user.uid}`), userData);
+                        showToast('Registrasi berhasil!');
+                    } catch (error) {
+                        Swal.showValidationMessage(error.message);
+                    }
+                }
+            });
+        };
+        
+        // Logout
+        window.logout = async () => {
+            await signOut(auth);
+            showToast('Logout berhasil');
+            location.reload();
+        };
+        
+        // Render user profile
+        window.renderUserProfile = async () => {
+            if (!currentUser || !currentUserData) return;
+            
+            const profileHtml = `
+                <div class="bg-white rounded-xl shadow-lg p-6 mb-6">
+                    <h2 class="text-2xl font-bold mb-4">Halo, ${currentUserData.username}! 👋</h2>
+                    <div class="grid md:grid-cols-2 gap-6">
+                        <div class="border rounded-lg p-4">
+                            <h3 class="font-bold text-lg mb-3">✏️ Ubah Username</h3>
+                            <input type="text" id="newUsername" class="w-full border rounded-lg p-2 mb-2" placeholder="Username baru">
+                            <button onclick="updateUsername()" class="bg-blue-500 text-white px-4 py-2 rounded-lg">Update</button>
+                            <p class="text-xs text-gray-500 mt-2">${currentUserData.role === 'seller' ? 'Seller: 7 hari sekali' : 'Pembeli: 24 jam sekali'}</p>
+                        </div>
+                        <div class="border rounded-lg p-4">
+                            <h3 class="font-bold text-lg mb-3">🔒 Ubah Password</h3>
+                            <input type="password" id="oldPassword" class="w-full border rounded-lg p-2 mb-2" placeholder="Password lama">
+                            <input type="password" id="newPassword" class="w-full border rounded-lg p-2 mb-2" placeholder="Password baru">
+                            <input type="password" id="confirmPassword" class="w-full border rounded-lg p-2 mb-2" placeholder="Konfirmasi password">
+                            <button onclick="updatePassword()" class="bg-green-500 text-white px-4 py-2 rounded-lg">Update</button>
+                            <p class="text-xs text-gray-500 mt-2">Hanya bisa ubah setiap 24 jam</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="bg-white rounded-xl shadow-lg p-6">
+                    <h3 class="font-bold text-xl mb-4">📦 Riwayat Belanja</h3>
+                    <div id="orderHistory" class="space-y-3"></div>
+                </div>
+            `;
+            
+            document.getElementById('profileContent').innerHTML = profileHtml;
+            
+            // Load order history
+            const transactionsRef = query(ref(db, 'transactions'), orderByChild('buyerId'), equalTo(currentUser.uid));
+            const snapshot = await get(transactionsRef);
+            const orders = [];
+            snapshot.forEach((child) => orders.push(child.val()));
+            
+            const historyHtml = orders.length === 0 ? '<p class="text-gray-500">Belum ada pesanan</p>' : 
+                orders.map(order => `
+                    <div class="border rounded-lg p-4 hover:shadow transition">
+                        <div class="flex justify-between items-start">
+                            <div>
+                                <p class="font-semibold">${order.productName}</p>
+                                <p class="text-sm text-gray-600">Toko: ${order.sellerStoreName}</p>
+                                <p class="text-sm">Jumlah: ${order.quantity} x ${formatRupiah(order.pricePerItem)}</p>
+                                <p class="font-bold text-red-600">Total: ${formatRupiah(order.totalPrice)}</p>
+                                <p class="text-xs text-gray-500">Status: ${order.status}</p>
+                            </div>
+                            <button onclick="copyOrderDetail('${JSON.stringify(order).replace(/'/g, "\\'")}')" class="bg-gray-500 text-white px-3 py-1 rounded text-sm">📋 Salin</button>
+                        </div>
+                    </div>
+                `).join('');
+            
+            document.getElementById('orderHistory').innerHTML = historyHtml;
+        };
+        
+        // Update username
+        window.updateUsername = async () => {
+            const newUsername = document.getElementById('newUsername').value;
+            if (!newUsername) {
+                showToast('Username tidak boleh kosong!', 'error');
+                return;
+            }
+            
+            const check = canChangeUsername(currentUserData);
+            if (!check.allowed) {
+                showToast(check.message, 'error');
+                return;
+            }
+            
+            await update(ref(db, `users/${currentUser.uid}`), {
+                username: newUsername,
+                lastUsernameChange: Date.now()
+            });
+            
+            currentUserData.username = newUsername;
+            showToast('Username berhasil diubah!');
+            renderUserProfile();
+        };
+        
+        // Update password
+        window.updatePassword = async () => {
+            const oldPass = document.getElementById('oldPassword').value;
+            const newPass = document.getElementById('newPassword').value;
+            const confirmPass = document.getElementById('confirmPassword').value;
+            
+            if (!oldPass || !newPass || !confirmPass) {
+                showToast('Semua field harus diisi!', 'error');
+                return;
+            }
+            
+            if (newPass !== confirmPass) {
+                showToast('Password baru tidak cocok!', 'error');
+                return;
+            }
+            
+            const check = canChangePassword(currentUserData);
+            if (!check.allowed) {
+                showToast(check.message, 'error');
+                return;
+            }
+            
+            // Re-authenticate
+            const credential = EmailAuthProvider.credential(currentUser.email, oldPass);
+            try {
+                await reauthenticateWithCredential(currentUser, credential);
+                await updatePassword(currentUser, newPass);
+                await update(ref(db, `users/${currentUser.uid}`), {
+                    lastPasswordChange: Date.now()
+                });
+                showToast('Password berhasil diubah!');
+                renderUserProfile();
+            } catch (error) {
+                showToast('Password lama salah!', 'error');
+            }
+        };
+        
+        // Copy order detail
+        window.copyOrderDetail = (orderStr) => {
+            const order = JSON.parse(orderStr);
+            const text = `*DETAIL TRANSAKSI XREZZKY STORE*\nProduk: ${order.productName}\nJumlah: ${order.quantity}\nTotal: ${formatRupiah(order.totalPrice)}\nStatus: ${order.status}\nTanggal: ${new Date(order.orderDate).toLocaleString('id-ID')}`;
+            navigator.clipboard.writeText(text);
+            showToast('Detail transaksi disalin!');
+        };
+        
+        // Search function
+        window.searchProducts = () => {
+            const searchTerm = document.getElementById('searchInput').value;
+            const storeTerm = document.getElementById('searchStore').value;
+            renderProducts(searchTerm, storeTerm);
+        };
+        
+        // Initial render
+        window.addEventListener('load', () => {
+            renderProducts();
+        });
+    </script>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-100">
+    <nav class="bg-white shadow-lg sticky top-0 z-50">
+        <div class="container mx-auto px-4 py-3">
+            <div class="flex justify-between items-center">
+                <div class="text-2xl font-bold text-blue-600">XREZZKY STORE 🚀</div>
+                <div class="flex gap-4 items-center">
+                    <a href="#" onclick="document.getElementById('mainContent').innerHTML=document.getElementById('homeContent').innerHTML; renderProducts()" class="hover:text-blue-600">Home</a>
+                    <a href="#" id="profileBtn" onclick="document.getElementById('mainContent').innerHTML=document.getElementById('profileContent'); renderUserProfile()" class="hover:text-blue-600 hidden">Profil</a>
+                    <a href="#" id="sellerDashboardBtn" onclick="loadSellerDashboard()" class="hover:text-blue-600 hidden">Dashboard Seller</a>
+                    <div id="authButtons"></div>
+                </div>
+            </div>
+            <div class="mt-3 flex gap-2">
+                <input type="text" id="searchInput" placeholder="Cari produk..." class="flex-1 border rounded-lg px-4 py-2" onkeyup="searchProducts()">
+                <input type="text" id="searchStore" placeholder="Cari toko..." class="flex-1 border rounded-lg px-4 py-2" onkeyup="searchProducts()">
+                <button onclick="searchProducts()" class="bg-blue-500 text-white px-6 rounded-lg">Cari</button>
+            </div>
+        </div>
+    </nav>
+    
+    <main class="container mx-auto px-4 py-8">
+        <div id="mainContent">
+            <div id="homeContent">
+                <div class="bg-gradient-to-r from-blue-500 to-purple-600 text-white rounded-xl p-8 mb-8">
+                    <h1 class="text-3xl font-bold mb-2">XREZZKY STORE</h1>
+                    <p class="text-lg">Marketplace modern untuk kebutuhan sehari-hari. Belanja mudah, aman, dan terpercaya! ✨</p>
+                </div>
+                <div id="productGrid" class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-4 gap-6"></div>
+            </div>
+            <div id="profileContent" class="hidden"></div>
+        </div>
+    </main>
+    
+    <footer class="bg-gray-800 text-white mt-12 py-6">
+        <div class="container mx-auto px-4 text-center">
+            <p>&copy; 2025 XREZZKY STORE - Marketplace Terpercaya</p>
+            <p class="text-sm mt-2">📞 Admin: 088293064112</p>
+        </div>
+    </footer>
+</body>
+  </html>
